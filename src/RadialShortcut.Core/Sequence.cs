@@ -107,6 +107,22 @@ public static class Sequence
     }
 
     /// <summary>
+    /// Where piece <paramref name="from"/>, dragged with the mouse at result time <paramref name="t"/>
+    /// (in the layout before the move), goes: as soon as the mouse is over another piece it goes past
+    /// it, before a piece to its left and after one to its right, so neighbours swap without the
+    /// mouse having to reach the middle of a long piece. On itself it stays.
+    /// </summary>
+    public static int ReorderSlot(IReadOnlyList<Cut> cuts, int from, TimeSpan t)
+    {
+        if (t < TimeSpan.Zero)
+            return 0;
+        var over = IndexAt(cuts, t);
+        if (over < 0)
+            return cuts.Count;
+        return over < from ? over : over > from ? over + 1 : from;
+    }
+
+    /// <summary>
     /// Moves piece <paramref name="from"/> to drop slot <paramref name="slot"/> (as <see cref="DropSlot"/>
     /// gives it, counted before the move) and returns where it is now, or -1 when nothing moved.
     /// </summary>

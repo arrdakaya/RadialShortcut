@@ -12,7 +12,7 @@ using RadialShortcut.Core;
 namespace RadialShortcut.App.Tools;
 
 /// <summary>
-/// Video kırp: an editor for the result. The strip shows the pieces end to end in the order they
+/// Video düzenle: an editor for the result. The strip shows the pieces end to end in the order they
 /// are joined, each as wide as it is long, with its frames and sound; Space plays the result
 /// straight through. Click a piece to select it, drag it to move it, drag its edge to trim it;
 /// S splits at the playhead, Delete drops the selected piece, I and O bring the start and end of
@@ -33,6 +33,7 @@ internal sealed class TrimWindow : Window
         public readonly MediaElement Player = player;
         public readonly TrimStrip Strip = new();
         public bool Opened, Failed;
+        public bool Removed; // taken out of the list; kept so the other files keep their numbers, and back once a piece uses it again
         public TimeSpan? Pending; // where to go once it has opened
         public Border? Row;
         public TextBlock? Detail;
@@ -112,7 +113,7 @@ internal sealed class TrimWindow : Window
     private readonly Stack<Snap> _undo = new();
     private readonly CancellationTokenSource _stripCancel = new();
 
-    private sealed record Snap(List<Cut> Cuts, int Selected, CropArea?[] Crops);
+    private sealed record Snap(List<Cut> Cuts, int Selected, CropArea?[] Crops, bool[] Removed);
 
     private int _current = -1; // the file in view
     private int _selected = -1;
@@ -145,12 +146,12 @@ internal sealed class TrimWindow : Window
 
     public static async Task RunAsync(IntPtr target, Int32Rect anchor)
     {
-        var files = await SelectedFiles.GetAsync(target, T("Kırpılacak videoları seç", "Choose videos to trim"), SelectedFiles.Videos);
+        var files = await SelectedFiles.GetAsync(target, T("Düzenlenecek videoları seç", "Choose videos to edit"), SelectedFiles.Videos);
         var media = files.Where(IsMedia).ToList();
         if (media.Count == 0)
         {
             if (files.Count > 0)
-                ResultCard.ForMessage(T("Video kırp", "Trim video"), T("Seçilen dosya bir video değil.", "The selected file is not a video."), anchor).ShowNear();
+                ResultCard.ForMessage(T("Video düzenle", "Edit video"), T("Seçilen dosya bir video değil.", "The selected file is not a video."), anchor).ShowNear();
             return;
         }
         Open(media);
@@ -164,7 +165,7 @@ internal sealed class TrimWindow : Window
 
     private TrimWindow(IReadOnlyList<string> files)
     {
-        Title = T("Video kırp", "Trim video");
+        Title = T("Video düzenle", "Edit video");
         Width = 1100;
         Height = 720;
         MinWidth = 760;
@@ -326,6 +327,14 @@ internal sealed class TrimWindow : Window
                 Update();
         };
         _tick.Start();
+        Closing += (_, e) =>
+        {
+            // The title bar's close button too: Esc asks twice, this asks once. Saving closes on its own.
+            if (_undo.Count == 0 || _saving || _closeArmed)
+                return;
+            e.Cancel = MessageBox.Show(this, T("Parçalar kaydedilmedi. Yine de kapatılsın mı?", "The pieces aren't saved. Close anyway?"), Title,
+                MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK;
+        };
         Closed += (_, _) =>
         {
             _closed = true;
@@ -521,7 +530,26 @@ internal sealed class TrimWindow : Window
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = Path.GetFileName(_sources[source].File), Foreground = _text, TextTrimming = TextTrimming.CharacterEllipsis });
         text.Children.Add(m.Detail);
+        var remove = new Button
+        {
+            Content = "✕",
+            FontSize = 11,
+            Width = 22,
+            Height = 22,
+            Padding = new Thickness(0),
+            Margin = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = _muted,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Cursor = Cursors.Arrow,
+            Focusable = false,
+            ToolTip = T("Listeden kaldır (şeritteki parçaları da gider)", "Remove from the list (its pieces leave the strip too)"),
+        };
+        remove.Click += (_, _) => RemoveSource(source);
         var content = new DockPanel();
+        DockPanel.SetDock(remove, Dock.Right);
+        content.Children.Add(remove);
         DockPanel.SetDock(thumbBox, Dock.Left);
         content.Children.Add(thumbBox);
         content.Children.Add(text);
@@ -561,6 +589,35 @@ internal sealed class TrimWindow : Window
             _rowPress = null;
         };
         _files.Children.Add(row);
+    }
+
+    /// <summary>
+    /// Takes file <paramref name="source"/> out of the list and its pieces off the strip. Undo, or
+    /// adding the file again, brings it back.
+    /// </summary>
+    private void RemoveSource(int source)
+    {
+        if (source < 0 || source >= _media.Count || _media[source].Removed)
+            return;
+        if (_cropping)
+            ToggleCrop();
+        Remember();
+        _cuts.RemoveAll(c => c.Source == source);
+        _media[source].Removed = true;
+        HideRemoved();
+        Refresh();
+        SetHead(_head);
+    }
+
+    /// <summary>Puts the shown file's player away when that file was taken out of the list.</summary>
+    private void HideRemoved()
+    {
+        if (_current < 0 || !_media[_current].Removed)
+            return;
+        Player!.Pause();
+        Player.Visibility = Visibility.Hidden;
+        _current = -1;
+        Title = T("Video düzenle", "Edit video");
     }
 
     /// <summary>
@@ -606,7 +663,9 @@ internal sealed class TrimWindow : Window
         _current = source;
         _media[source].Player.Visibility = Visibility.Visible;
         var name = Path.GetFileName(_sources[source].File);
-        Title = _sources.Count > 1 ? $"{T("Video kırp", "Trim video")} · {name} ({source + 1}/{_sources.Count})" : $"{T("Video kırp", "Trim video")} · {name}";
+        var listed = _media.Count(m => !m.Removed); // numbered as the list shows them, without the removed ones
+        var number = _media.Take(source).Count(m => !m.Removed) + 1;
+        Title = listed > 1 ? $"{T("Video düzenle", "Edit video")} · {name} ({number}/{listed})" : $"{T("Video düzenle", "Edit video")} · {name}";
         UpdateRows();
         DrawCrop();
     }
@@ -1037,7 +1096,7 @@ internal sealed class TrimWindow : Window
                 goto case Press.Reorder;
             case Press.Reorder:
                 _dragX = p.X;
-                _dropSlot = Sequence.DropSlot(_cuts, StripTime(p.X));
+                _dropSlot = Sequence.ReorderSlot(_cuts, _pressPiece, StripTime(p.X));
                 _overlayDirty = true;
                 break;
             case Press.Edge:
@@ -1166,7 +1225,7 @@ internal sealed class TrimWindow : Window
         Canvas.SetLeft(_overviewWindow, w * _view.Start.TotalSeconds / total.TotalSeconds);
     }
 
-    private Snap Snapshot() => new([.. _cuts], _selected, [.. _sources.Select(s => s.Crop)]);
+    private Snap Snapshot() => new([.. _cuts], _selected, [.. _sources.Select(s => s.Crop)], [.. _media.Select(m => m.Removed)]);
 
     private void Remember()
     {
@@ -1211,6 +1270,9 @@ internal sealed class TrimWindow : Window
         _selected = last.Selected;
         for (var i = 0; i < _sources.Count; i++)
             _sources[i] = _sources[i] with { Crop = i < last.Crops.Length ? last.Crops[i] : null };
+        for (var i = 0; i < _media.Count; i++)
+            _media[i].Removed = i < last.Removed.Length && last.Removed[i]; // a file added since stays listed
+        HideRemoved();
         Refresh();
         SetHead(_head);
     }
@@ -1413,6 +1475,9 @@ internal sealed class TrimWindow : Window
             if (m.Row is null || m.Detail is null)
                 continue;
             var uses = _cuts.Count(c => c.Source == i);
+            if (uses > 0)
+                m.Removed = false; // undo, or the file added again
+            m.Row.Visibility = m.Removed ? Visibility.Collapsed : Visibility.Visible;
             var detail = Format(_sources[i].Length);
             if (uses > 0)
                 detail += T($" · {uses} parça", uses == 1 ? " · 1 piece" : $" · {uses} pieces");
@@ -1584,7 +1649,7 @@ internal sealed class TrimWindow : Window
         }
         if (_cuts.Count == 0)
         {
-            _info.Text = _sources.Count == 0
+            _info.Text = _media.TrueForAll(m => m.Removed)
                 ? T("Bir video ekle ya da pencereye sürükle.", "Add a video or drop one on the window.")
                 : T("Sağdaki listeden bir dosyaya tıkla ya da şeride sürükle.", "Click a file in the list on the right, or drag it onto the strip.");
             return;
@@ -1622,7 +1687,7 @@ internal sealed class TrimWindow : Window
         var cuts = VideoCuts.Clean(_cuts, Lengths);
         if (cuts.Count == 0)
         {
-            Say(T("Kaydedilecek parça yok: önce başlangıç (I) ve bitiş (O) işaretle.", "Nothing to save: mark a start (I) and end (O) first."));
+            Say(T("Kaydedilecek parça yok: sağdaki listeden şeride bir dosya ekle.", "Nothing to save: put a file from the list on the right onto the strip."));
             return;
         }
         var anchor = new Int32Rect((int)Left, (int)Top, (int)ActualWidth, 1);

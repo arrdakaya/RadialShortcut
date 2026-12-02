@@ -509,6 +509,18 @@ public class SequenceTests
     }
 
     [Fact]
+    public void ReorderSlotGoesPastAPieceAsSoonAsTheMouseIsOnIt()
+    {
+        // Pieces at 0-10, 10-14 and 14-20.
+        Assert.Equal(0, Sequence.ReorderSlot(Cuts, 1, S(9.9))); // onto the end of the long first one: before it
+        Assert.Equal(3, Sequence.ReorderSlot(Cuts, 1, S(14.1))); // onto the start of the last: after it
+        Assert.Equal(2, Sequence.ReorderSlot(Cuts, 0, S(10.1))); // the long first onto the start of the next: swap
+        Assert.Equal(0, Sequence.ReorderSlot(Cuts, 0, S(2))); // on itself: stays
+        Assert.Equal(3, Sequence.ReorderSlot(Cuts, 0, S(30))); // past the end
+        Assert.Equal(0, Sequence.ReorderSlot(Cuts, 2, S(-1)));
+    }
+
+    [Fact]
     public void MoveTakesSlotsCountedBeforeTheMove()
     {
         var cuts = Cuts.ToList();

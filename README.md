@@ -34,7 +34,7 @@
   quality, resolution and bitrate
 - **Resize and edit** images: crop (free or a fixed ratio), rotate, flip, straighten, exact pixel size or percent,
   and save as PNG, JPG or WebP at the quality you choose; rotate, flip or crop video
-- **Trim video**: a timeline editor for one or more videos: split, delete, drag pieces to reorder and
+- **Edit video**: a timeline editor for one or more videos: split, delete, drag pieces to reorder and
   their edges to trim, and play the result straight through; crop the picture to one window, drop the sound, or save as GIF
 - **Annotate** images, **remove backgrounds**
 - **Download** video or audio from a link

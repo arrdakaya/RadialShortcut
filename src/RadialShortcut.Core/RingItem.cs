@@ -41,7 +41,7 @@ public static class DefaultFileRing
         new("convert", T("Dönüştür", "Convert"), T("Dönüştür", "Convert"), "PNG · MP4 · PDF", "M4 8h13l-3-3 M20 16H7l3 3"),
         new("compress", T("Sıkıştır", "Compress"), T("Sıkıştır", "Compress"), T("Boyutu küçült", "Make it smaller"), "M12 3v6 M9 6l3 3 3-3 M12 21v-6 M9 18l3-3 3 3 M4 12h16"),
         new("resize", T("Boyut", "Resize"), T("Boyutlandır", "Resize"), "50% · 1080p", "M4 4h7v7H4z M14 10V4h6v6 M20 4l-6 6 M4 14v6h6"),
-        new("trim", T("Video kırp", "Trim"), T("Video kırp", "Trim video"), T("Başlangıç · bitiş", "Start · end"), "M6 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6 M6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6 M8.5 7.5L20 18 M8.5 16.5L20 6"),
+        new("trim", T("Düzenle", "Edit"), T("Video düzenle", "Edit video"), T("Böl · sırala · birleştir", "Split · reorder · join"), "M6 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6 M6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6 M8.5 7.5L20 18 M8.5 16.5L20 6"),
         new("annotate", T("Not", "Annotate"), T("Not ekle", "Annotate"), T("Ok · kutu · bulanık", "Arrow · box · blur"), "M4 20h4L19 9l-4-4L4 16z M13 7l4 4"),
         new("download", T("İndir", "Download"), T("Linkten indir", "Download link"), T("Panodaki link", "Link on clipboard"), "M12 4v11 M7 10l5 5 5-5 M5 20h14"),
         new("library", T("Geçmiş", "Library"), T("Kütüphane", "Library"), T("Ara · Ctrl+F", "Search · Ctrl+F"), "M4 5h16 M4 10h16 M4 15h10 M17 15a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5 M19 19.5l1.5 1.5"),

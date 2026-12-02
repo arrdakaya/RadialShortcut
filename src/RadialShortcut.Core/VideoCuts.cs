@@ -33,7 +33,7 @@ public sealed record JoinFormat(bool Video, bool Audio, int Width, int Height, i
 }
 
 /// <summary>
-/// The pieces "Video kırp" keeps, in the order they are joined, and the ffmpeg input that cuts
+/// The pieces "Video düzenle" keeps, in the order they are joined, and the ffmpeg input that cuts
 /// them out of one or more files and puts them back together as a single clip.
 /// </summary>
 public static class VideoCuts

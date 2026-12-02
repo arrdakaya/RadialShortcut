@@ -20,7 +20,7 @@ internal sealed class LibraryWindow : Window
     private static readonly Dictionary<string, string> ToolNames = new()
     {
         ["capture"] = T("Ekran görüntüsü", "Screenshot"), ["record"] = T("Ekran kaydı", "Recording"), ["ocr"] = T("Metin", "Text"), ["convert"] = T("Dönüştürüldü", "Converted"),
-        ["compress"] = T("Sıkıştırıldı", "Compressed"), ["resize"] = T("Boyutlandırıldı", "Resized"), ["trim"] = T("Kırpıldı", "Trimmed"), ["annotate"] = T("Not eklendi", "Annotated"),
+        ["compress"] = T("Sıkıştırıldı", "Compressed"), ["resize"] = T("Boyutlandırıldı", "Resized"), ["trim"] = T("Düzenlendi", "Edited"), ["annotate"] = T("Not eklendi", "Annotated"),
         ["download"] = T("İndirildi", "Downloaded"), ["nobg"] = T("Arka plan silindi", "Background removed"), ["file"] = T("Dosya", "File"),
     };
 
