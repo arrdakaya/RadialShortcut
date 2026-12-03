@@ -1125,7 +1125,9 @@ internal sealed class TrimWindow : Window
     private void StripUp()
     {
         var press = _press;
-        _press = Press.None; // first: releasing the capture comes back here through LostMouseCapture
+        if (press == Press.None)
+            return; // releasing the capture comes back here through LostMouseCapture: nothing left to do, and nothing to clear
+        _press = Press.None; // first, so that call finds it so
         if (_timeline.IsMouseCaptured)
             _timeline.ReleaseMouseCapture();
         switch (press)

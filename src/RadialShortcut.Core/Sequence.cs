@@ -152,10 +152,13 @@ public static class Sequence
         {
             var left = view.ToX(starts[i], width);
             var right = view.ToX(starts[i] + cuts[i].Length, width);
+            // Inside a narrow piece the grips shrink, so most of it is still there to hold and move.
+            var inside = Math.Min(tolerance, (right - left) / 6);
             foreach (var end in (bool[])[false, true])
             {
                 var distance = Math.Abs(x - (end ? right : left));
-                if (distance > tolerance)
+                var within = x > left && x < right;
+                if (distance > (within ? inside : tolerance))
                     continue;
                 if (end ? x > right && i < cuts.Count - 1 : x < left && i > 0)
                     continue; // that side of the seam belongs to the neighbour's edge

@@ -548,6 +548,18 @@ public class SequenceTests
     }
 
     [Fact]
+    public void ANarrowPieceKeepsItsMiddleForMoving()
+    {
+        List<Cut> cuts = [new(S(0), S(8), 0), new(S(0), S(0.6), 1), new(S(0), S(8), 2)];
+        var view = TimelineView.All(S(16.6)); // 60 px a second: the middle piece is 36 px, from 480 to 516
+        var starts = Sequence.Starts(cuts);
+        Assert.Null(Sequence.EdgeAt(cuts, starts, view, 996, 490, 7)); // 10 px in: the piece, not its start
+        Assert.Null(Sequence.EdgeAt(cuts, starts, view, 996, 506, 7));
+        Assert.Equal(new CutEdge(1, false), Sequence.EdgeAt(cuts, starts, view, 996, 483, 7));
+        Assert.Equal(new CutEdge(1, true), Sequence.EdgeAt(cuts, starts, view, 996, 513, 7));
+    }
+
+    [Fact]
     public void FilmStripStepAndNearestFrame()
     {
         Assert.Equal(S(0.5), FilmStrip.Step(S(30)));

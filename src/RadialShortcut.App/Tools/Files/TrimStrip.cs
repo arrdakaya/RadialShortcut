@@ -25,9 +25,9 @@ internal sealed class TrimStrip
     private static readonly SemaphoreSlim Gate = new(1, 1); // one file at a time, so a batch of files doesn't start a crowd of ffmpegs
 
     /// <summary>
-    /// Fills the strip: the sound's peaks in one quick pass, then every <see cref="FilmStrip.Step"/>
-    /// a frame, from keyframes only, all in one ffmpeg pass that pipes raw pixels back. Both run
-    /// below normal priority so playback keeps the processor. Without ffmpeg there is no strip.
+    /// Fills the strip: a frame every <see cref="FilmStrip.Step"/>, then the sound's peaks, each in an
+    /// ffmpeg pass that pipes raw data back. Both run below normal priority so playback keeps the
+    /// processor. Without ffmpeg there is no strip.
     /// </summary>
     public async Task FillAsync(string file, TimeSpan length, int height, Dispatcher ui, CancellationToken cancel)
     {
@@ -44,34 +44,101 @@ internal sealed class TrimStrip
         try
         {
             var info = await Ffmpeg.ProbeAsync(file, cancel);
+            // The frames first, as they are what shows; each pass on its own, so one that fails
+            // doesn't take the other with it.
+            if (info.Video)
+                await FramesAsync(file, length, height, info, ui, cancel);
             if (info.Audio)
-            {
-                var raw = new MemoryStream();
-                await RunAsync(file, [], ["-map", "0:a:0", "-vn", "-ac", "1", "-ar", Waveform.SampleRate.ToString(CultureInfo.InvariantCulture), "-f", "s16le", "-c:a", "pcm_s16le", "pipe:1"],
-                    async output => await output.CopyToAsync(raw, cancel), cancel);
-                var peaks = Waveform.Peaks(raw.GetBuffer().AsSpan(0, (int)raw.Length));
-                await ui.InvokeAsync(() =>
-                {
-                    Loudest = peaks.Length > 0 ? Math.Max(0.01f, peaks.Max()) : 1;
-                    Peaks = peaks;
-                    Changed?.Invoke();
-                });
-            }
-            if (!info.Video)
-                return;
+                await PeaksAsync(file, ui, cancel);
+        }
+        catch (Exception)
+        {
+            // The strip is a help, not the job: whatever goes wrong (ffmpeg, a closed window), what
+            // was made stays and the rest is left out.
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
 
-            var aspect = info.Width > 0 && info.Height > 0 ? (double)info.Width / info.Height : 16 / 9.0;
-            var h = height - height % 2;
-            var w = Math.Clamp((int)Math.Round(h * aspect / 2) * 2, 2, h * 4);
-            var step = FilmStrip.Step(length);
-            var rate = (1 / step.TotalSeconds).ToString("0.######", CultureInfo.InvariantCulture);
-            var size = w * h * 4;
-            await RunAsync(file, ["-skip_frame", "nokey"],
+    private async Task PeaksAsync(string file, Dispatcher ui, CancellationToken cancel)
+    {
+        try
+        {
+            var raw = new MemoryStream();
+            await RunAsync(file, [], ["-map", "0:a:0", "-vn", "-ac", "1", "-ar", Waveform.SampleRate.ToString(CultureInfo.InvariantCulture), "-f", "s16le", "-c:a", "pcm_s16le", "pipe:1"],
+                async output => await output.CopyToAsync(raw, cancel), cancel);
+            var peaks = Waveform.Peaks(raw.GetBuffer().AsSpan(0, (int)(raw.Length - raw.Length % 2)));
+            await ui.InvokeAsync(() =>
+            {
+                Loudest = peaks.Length > 0 ? Math.Max(0.01f, peaks.Max()) : 1;
+                Peaks = peaks;
+                Changed?.Invoke();
+            });
+        }
+        catch (Exception) when (!cancel.IsCancellationRequested)
+        {
+            // No sound line for this file; its frames still show.
+        }
+    }
+
+    /// <summary>
+    /// A frame every <see cref="FilmStrip.Step"/>, from keyframes only as that is quick. A file with
+    /// few keyframes (a screen or phone recording can have one in the whole file) or one whose
+    /// keyframes ffmpeg can't pick out gives too few that way, and is then decoded in full.
+    /// </summary>
+    private async Task FramesAsync(string file, TimeSpan length, int height, MediaInfo info, Dispatcher ui, CancellationToken cancel)
+    {
+        var aspect = info.Width > 0 && info.Height > 0 ? (double)info.Width / info.Height : 16 / 9.0;
+        var h = height - height % 2;
+        var w = Math.Clamp((int)Math.Round(h * aspect / 2) * 2, 2, h * 4);
+        var step = FilmStrip.Step(length);
+        var expected = (int)(length.TotalSeconds / step.TotalSeconds);
+
+        var keyframes = await PassAsync(file, ["-skip_frame", "nokey"], step, w, h, cancel);
+        if (keyframes.Distinct > 0 && keyframes.Distinct * 4 >= Math.Min(expected, 16)) // a keyframe every few frames' worth is enough
+        {
+            await ShowAsync(keyframes.Frames, w, h, step, ui);
+            return;
+        }
+        var all = await PassAsync(file, [], step, w, h, cancel);
+        await ShowAsync(all.Frames.Count >= keyframes.Frames.Count ? all.Frames : keyframes.Frames, w, h, step, ui);
+    }
+
+    private Task ShowAsync(List<ImageSource> frames, int w, int h, TimeSpan step, Dispatcher ui) =>
+        ui.InvokeAsync(() =>
+        {
+            if (frames.Count == 0)
+                return;
+            FrameWidth = w;
+            FrameHeight = h;
+            Times.Clear();
+            Frames.Clear();
+            for (var k = 0; k < frames.Count; k++)
+            {
+                Times.Add(step * k);
+                Frames.Add(frames[k]);
+            }
+            Changed?.Invoke();
+        }).Task;
+
+    /// <summary>One ffmpeg pass piping raw pixels back: the frames, and how many of them differ from the one before.</summary>
+    private static async Task<(List<ImageSource> Frames, int Distinct)> PassAsync(string file, string[] before, TimeSpan step, int w, int h, CancellationToken cancel)
+    {
+        var frames = new List<ImageSource>();
+        var distinct = 0;
+        var rate = (1 / step.TotalSeconds).ToString("0.######", CultureInfo.InvariantCulture);
+        var size = w * h * 4;
+        try
+        {
+            await RunAsync(file, before,
                 ["-map", "0:v:0", "-an", "-sn", "-vf", $"setpts=PTS-STARTPTS,fps={rate},scale={w}:{h},format=bgra", "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"],
                 async output =>
                 {
                     var buffer = new byte[size];
-                    for (var k = 0; ; k++)
+                    var last = new byte[size];
+                    while (true)
                     {
                         try
                         {
@@ -81,29 +148,20 @@ internal sealed class TrimStrip
                         {
                             return;
                         }
+                        if (frames.Count == 0 || !buffer.AsSpan().SequenceEqual(last))
+                            distinct++;
+                        Buffer.BlockCopy(buffer, 0, last, 0, size);
                         var image = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, buffer, w * 4);
                         image.Freeze();
-                        var at = step * k;
-                        _ = ui.InvokeAsync(() =>
-                        {
-                            FrameWidth = w;
-                            FrameHeight = h;
-                            Times.Add(at);
-                            Frames.Add(image);
-                            Changed?.Invoke();
-                        }, DispatcherPriority.Background);
+                        frames.Add(image);
                     }
                 }, cancel);
         }
-        catch (Exception)
+        catch (Exception) when (!cancel.IsCancellationRequested)
         {
-            // The strip is a help, not the job: whatever goes wrong (ffmpeg, a frame that won't
-            // decode, a closed window), what was made stays and the rest is left out.
+            // A frame that won't decode: what came before it stays.
         }
-        finally
-        {
-            Gate.Release();
-        }
+        return (frames, distinct);
     }
 
     /// <summary>Runs ffmpeg below normal priority, handing its output to <paramref name="read"/>.</summary>
