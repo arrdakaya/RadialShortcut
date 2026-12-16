@@ -61,15 +61,10 @@ internal sealed class TrimWindow : Window
     private readonly Grid _stage = new() { Background = Brushes.Black };
     private readonly Canvas _cropLayer = new() { ClipToBounds = true };
     private readonly Button _cropButton;
-    private readonly CheckBox _muteBox = new()
-    {
-        Content = T("Sesi kaldır", "Remove sound"),
-        Foreground = Palette.Text,
-        Focusable = false, // Space belongs to the player
-        VerticalAlignment = VerticalAlignment.Center,
-        Margin = new Thickness(0, 0, 8, 4),
-        ToolTip = T("Kaydedilen videoda ses olmaz; hızlı kaydette de çalışır.", "The saved video has no sound; works with quick save too."),
-    };
+    private readonly CheckBox _muteBox = Option(T("Sesi kaldır", "Remove sound"),
+        T("Kaydedilen videoda ses olmaz; hızlı kaydette de çalışır.", "The saved video has no sound; works with quick save too."));
+    private readonly CheckBox _reverseBox = Option(T("Tersten", "Reverse"),
+        T("Kaydedilen video sondan başa oynar, sesi de. Önizleme düz oynar; hızlı kaydet de tam kaydeder.", "The saved video plays from its end to its start, sound too. The preview plays forward; quick save saves exactly too."));
     private bool _cropping; // the picture takes the mouse to draw, move and size the crop
     private CropEdges? _cropDrag; // what the mouse holds; None while a new area is being drawn
     private Point _cropAnchor; // where the drag started, as a share of the picture
@@ -213,6 +208,7 @@ internal sealed class TrimWindow : Window
         edit.Children.Add(Button(T("Geri al", "Undo"), Undo, tip: "Ctrl+Z"));
         edit.Children.Add(_cropButton = Button(T("Görüntüyü kırp (C)", "Crop picture (C)"), ToggleCrop, tip: T("Görüntüde yalnızca bir pencereyi ya da bölgeyi bırak: üzerine sürükleyerek alan seç. Gösterilen dosyanın tüm parçalarına uygulanır.", "Keep only a window or region of the picture: drag over it to pick the area. Applies to every piece of the shown file.")));
         var save = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        save.Children.Add(_reverseBox);
         save.Children.Add(_muteBox);
         save.Children.Add(Button(T("GIF olarak kaydet", "Save as GIF"), () => _ = SaveAsync(exact: true, gif: true), tip: T($"Paylaşmak için hareketli GIF: saniyede {VideoCuts.GifFps} kare, en fazla {VideoCuts.GifWidth} piksel genişlik, sessiz. Kısa kayıtlarda iyi sonuç verir; uzun olanlar büyük dosya olur.", $"An animated GIF to share: {VideoCuts.GifFps} frames a second, at most {VideoCuts.GifWidth} pixels wide, no sound. Best for short clips; long ones make big files.")));
         save.Children.Add(Button(T("Hızlı kaydet", "Quick save"), () => _ = SaveAsync(exact: false), tip: T("Anında, ama kesimler önceki anahtar kareye kayar. Kırpılmış görüntü ve biçimleri farklı dosyalar yine de tam kaydedilir.", "Instant, but cuts snap to the keyframe before. A cropped picture and files of different formats are still saved exactly.")));
@@ -1704,20 +1700,25 @@ internal sealed class TrimWindow : Window
         var (used, renumbered) = VideoCuts.Inputs(cuts);
         var files = used.Select(i => Path.GetFullPath(_sources[i].File)).ToList();
         var crops = used.Select(i => _sources[i].Crop).ToList();
-        exact |= gif || crops.Any(c => c is not null); // a GIF or a cropped picture has to be encoded again
+        var reverse = _reverseBox.IsChecked == true;
+        exact |= gif || reverse || crops.Any(c => c is not null); // a GIF, a reversed or a cropped picture has to be encoded again
         var length = VideoCuts.Total(cuts);
-        var suffix = cuts.Count == 1 ? T(" (kırpılmış)", " (trimmed)") : T(" (birleştirilmiş)", " (joined)");
-        var verb = gif ? T("GIF yapılıyor", "Making a GIF") : cuts.Count == 1 ? T("Kırpılıyor", "Trimming") : T("Birleştiriliyor", "Joining");
-        var output = new Output(exact, _muteBox.IsChecked == true, gif, suffix, length);
+        var suffix = reverse ? T(" (ters)", " (reversed)") : cuts.Count == 1 ? T(" (kırpılmış)", " (trimmed)") : T(" (birleştirilmiş)", " (joined)");
+        var verb = gif ? T("GIF yapılıyor", "Making a GIF") : reverse ? T("Ters çevriliyor", "Reversing") : cuts.Count == 1 ? T("Kırpılıyor", "Trimming") : T("Birleştiriliyor", "Joining");
+        var output = new Output(exact, _muteBox.IsChecked == true, gif, suffix, length, reverse);
         Close();
         await FileJobs.RunAsync("trim", verb, [files[0]], anchor, async (_, progress, cancel) =>
-            files.Count == 1
+            reverse ? await BackwardsAsync(files, renumbered, crops, output, progress, cancel)
+            : files.Count == 1
                 ? await OneFileAsync(files[0], renumbered, crops[0], output, progress, cancel)
                 : await ManyFilesAsync(files, renumbered, crops, output, progress, cancel));
     }
 
-    /// <summary>How to save: Exact re-encodes, Mute leaves the sound out, Gif makes an animated GIF (always exact, never with sound).</summary>
-    private sealed record Output(bool Exact, bool Mute, bool Gif, string Suffix, TimeSpan Length);
+    /// <summary>
+    /// How to save: Exact re-encodes, Mute leaves the sound out, Gif makes an animated GIF (always
+    /// exact, never with sound), Reverse plays the result from its end to its start (always exact).
+    /// </summary>
+    private sealed record Output(bool Exact, bool Mute, bool Gif, string Suffix, TimeSpan Length, bool Reverse = false);
 
     private static string[] Encode(bool video, bool audio) =>
         [.. video ? ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"] : (string[])[],
@@ -1812,6 +1813,82 @@ internal sealed class TrimWindow : Window
         return output;
     }
 
+    /// <summary>
+    /// The result backwards (see <see cref="Backwards"/>): the picture is made forwards into stretch
+    /// files in one pass, each stretch is turned around on its own, and the turned stretches are
+    /// joined last first without encoding them again. The sound is cut, joined and turned around in
+    /// that last pass.
+    /// </summary>
+    private static async Task<string> BackwardsAsync(List<string> files, List<Cut> cuts, List<CropArea?> crops, Output o, Action<double> progress, CancellationToken cancel)
+    {
+        var infos = new List<MediaInfo>();
+        foreach (var file in files)
+            infos.Add(await Ffmpeg.ProbeAsync(file, cancel));
+        var cropFilters = infos.Select((info, i) => info.Video && crops[i] is { } c ? c.Filter(info.Width, info.Height) : null).ToList();
+        var shown = infos.Select((info, i) => crops[i] is { } c ? c.Apply(info) : info).ToList();
+        var format = JoinFormat.For(cuts, shown);
+        var (video, audio) = Kept(format.Video, format.Audio, o);
+        var output = FileJobs.OutputFor(files[0], o.Suffix, Extension(video, o));
+        string[] aac = ["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"];
+
+        if (!video)
+        {
+            await Ffmpeg.RunAsync(files[0], ["-filter_complex", Backwards.SoundFilter(cuts, infos), "-map", "[r]", .. aac], output, progress, cancel,
+                length: o.Length, moreInputs: files.Skip(1));
+            return output;
+        }
+
+        // Forwards 40%, turning around 50%, joining 10%.
+        const double Forwards = 40, Turning = 50;
+        var folder = Path.Combine(Path.GetTempPath(), $"rs-reverse-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var most = Backwards.MostFrames(format);
+            // Kept close to the original: these frames are encoded once more when they are turned around.
+            await Ffmpeg.RunAsync(files[0],
+                ["-filter_complex", VideoCuts.JoinFilter(cuts, infos, format with { Audio = false }, cropFilters), "-map", "[v]",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", "-force_key_frames", Backwards.KeyFrames(most),
+                 "-f", "segment", "-segment_frames", Backwards.SegmentFrames(o.Length, format.Fps, most), "-reset_timestamps", "1"],
+                Path.Combine(folder, "f%05d.mp4"), p => progress(Forwards * p / 100), cancel, length: o.Length, moreInputs: files.Skip(1));
+
+            var stretches = Directory.GetFiles(folder, "f*.mp4").Order(StringComparer.Ordinal).Reverse().ToList();
+            var parts = new List<string>();
+            foreach (var stretch in stretches)
+            {
+                var part = Path.Combine(folder, $"r{parts.Count:D5}.mp4");
+                var n = parts.Count;
+                await Ffmpeg.RunAsync(stretch, ["-an", "-vf", "reverse", .. Encode(true, false)], part,
+                    p => progress(Forwards + Turning * (n + p / 100) / stretches.Count), cancel);
+                ToolRunner.TryDelete(stretch);
+                parts.Add(part);
+            }
+
+            var list = Path.Combine(folder, "parts.ffconcat");
+            await File.WriteAllTextAsync(list, Backwards.PartList(parts), new System.Text.UTF8Encoding(false), cancel);
+            Action<double> last = p => progress(Forwards + Turning + (100 - Forwards - Turning) * p / 100);
+            string[] concat = ["-f", "concat", "-safe", "0"];
+            if (o.Gif)
+                await Ffmpeg.RunAsync(list, ["-filter_complex", "[0:v:0]null[v]" + VideoCuts.GifTail(format.Width), "-map", "[gif]"], output, last, cancel, before: concat, length: o.Length);
+            else if (!audio)
+                await Ffmpeg.RunAsync(list, ["-map", "0:v", "-c", "copy", "-movflags", "+faststart"], output, last, cancel, before: concat, length: o.Length);
+            else
+                await Ffmpeg.RunAsync(list, ["-filter_complex", Backwards.SoundFilter(cuts, infos, first: 1), "-map", "0:v", "-map", "[r]", "-c:v", "copy", .. aac],
+                    output, last, cancel, before: concat, length: o.Length, moreInputs: files);
+            return output;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
     /// <summary>The concat demuxer reads the pieces straight out of the files, so nothing is re-encoded.</summary>
     private static async Task ConcatAsync(IReadOnlyList<string> files, List<Cut> cuts, string output, TimeSpan length, Action<double> progress, CancellationToken cancel, string[] extra)
     {
@@ -1826,6 +1903,16 @@ internal sealed class TrimWindow : Window
             ToolRunner.TryDelete(list);
         }
     }
+
+    private static CheckBox Option(string label, string tip) => new()
+    {
+        Content = label,
+        Foreground = Palette.Text,
+        Focusable = false, // Space belongs to the player
+        VerticalAlignment = VerticalAlignment.Center,
+        Margin = new Thickness(0, 0, 8, 4),
+        ToolTip = tip,
+    };
 
     private static TextBlock Heading(string text) =>
         new() { Text = text, Foreground = Palette.Text, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) };

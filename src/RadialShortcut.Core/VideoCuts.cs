@@ -248,3 +248,63 @@ public static class VideoCuts
         return graph.ToString();
     }
 }
+
+/// <summary>
+/// "Tersten oynat": the result played from its end to its start. ffmpeg's reverse filter keeps every
+/// frame of its input in memory until the input ends, which for a whole recording is gigabytes. So
+/// the result is first made forwards in stretches of a few seconds, each starting on a keyframe,
+/// then each stretch is turned around on its own and they are joined last first. Every frame is
+/// decoded once per pass, however few keyframes the files have. The sound takes far less room and
+/// is turned around in one go.
+/// </summary>
+public static class Backwards
+{
+    /// <summary>About this much decoded picture is held at once.</summary>
+    public const long Budget = 384L << 20;
+
+    /// <summary>How many frames one stretch holds: as many as fit the budget, half a second to ten seconds' worth.</summary>
+    public static int MostFrames(JoinFormat format)
+    {
+        var frame = Math.Max(1L, (long)format.Width * format.Height * 3 / 2); // yuv420p
+        var fps = Math.Max(1, format.Fps);
+        return (int)Math.Clamp(Budget / frame, Math.Max(1, fps / 2), fps * 10);
+    }
+
+    /// <summary>-force_key_frames for the forward pass: a keyframe every <paramref name="most"/> frames, where the stretches start.</summary>
+    public static string KeyFrames(int most) => $"expr:eq(mod(n,{most}),0)";
+
+    /// <summary>
+    /// -segment_frames for the forward pass: the frame numbers where a new stretch file starts,
+    /// every <paramref name="most"/> frames through a result of <paramref name="length"/>, with
+    /// one to spare in case the frame rate filter makes a frame more than the length says.
+    /// </summary>
+    public static string SegmentFrames(TimeSpan length, int fps, int most)
+    {
+        var frames = (long)Math.Ceiling(length.TotalSeconds * fps) + 1;
+        var marks = new List<string>();
+        for (long at = most; at < frames; at += most)
+            marks.Add(at.ToString(CultureInfo.InvariantCulture));
+        return marks.Count == 0 ? (frames + most).ToString(CultureInfo.InvariantCulture) : string.Join(",", marks);
+    }
+
+    /// <summary>
+    /// A -filter_complex that joins the pieces' sound as <see cref="VideoCuts.JoinFilter"/> does and
+    /// turns it around, ending in [r]. The files are inputs <paramref name="first"/>, first + 1 and so
+    /// on, since input 0 may be the reversed picture.
+    /// </summary>
+    public static string SoundFilter(IReadOnlyList<Cut> cuts, IReadOnlyList<MediaInfo> inputs, int first = 0)
+    {
+        var shifted = cuts.Select(c => c with { Source = c.Source + first }).ToList();
+        var padded = Enumerable.Repeat(new MediaInfo(false, false), first).Concat(inputs).ToList();
+        return VideoCuts.JoinFilter(shifted, padded, new JoinFormat(false, true, 0, 0, 0)) + ";[a]areverse[r]";
+    }
+
+    /// <summary>An ffconcat list that plays the reversed stretches, already in order, one after another.</summary>
+    public static string PartList(IEnumerable<string> parts)
+    {
+        var list = new StringBuilder("ffconcat version 1.0\n");
+        foreach (var part in parts)
+            list.Append("file '").Append(part.Replace("'", @"'\''")).Append("'\n");
+        return list.ToString();
+    }
+}

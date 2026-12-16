@@ -572,3 +572,32 @@ public class SequenceTests
         Assert.Equal(-1, FilmStrip.Nearest([], S(1)));
     }
 }
+
+public class BackwardsTests
+{
+    private static Cut C(double a, double b, int source = 0) => new(TimeSpan.FromSeconds(a), TimeSpan.FromSeconds(b), source);
+
+    [Fact]
+    public void MostFramesFitsTheBudget()
+    {
+        Assert.Equal(129, Backwards.MostFrames(new JoinFormat(true, true, 1920, 1080, 30)));
+        Assert.Equal(30, Backwards.MostFrames(new JoinFormat(true, true, 7680, 4320, 60))); // half a second at least
+        Assert.Equal(300, Backwards.MostFrames(new JoinFormat(true, true, 320, 240, 30))); // ten seconds at most
+    }
+
+    [Fact]
+    public void StretchesStartOnKeyframesEveryFewFrames()
+    {
+        Assert.Equal("expr:eq(mod(n,60),0)", Backwards.KeyFrames(60));
+        Assert.Equal("60,120,180", Backwards.SegmentFrames(TimeSpan.FromSeconds(6), 30, 60)); // 181 frames at most
+        Assert.Equal("100", Backwards.SegmentFrames(TimeSpan.FromSeconds(1), 30, 69)); // one stretch: no split inside it
+    }
+
+    [Fact]
+    public void SoundIsJoinedThenTurnedAround()
+    {
+        Assert.Equal("[1:a:0]atrim=start=1:end=2,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[a];[a]areverse[r]",
+            Backwards.SoundFilter([C(1, 2)], [new MediaInfo(true, true)], first: 1));
+        Assert.Equal("ffconcat version 1.0\nfile 'C:\\t\\it'\\''s.mp4'\n", Backwards.PartList([@"C:\t\it's.mp4"]));
+    }
+}
