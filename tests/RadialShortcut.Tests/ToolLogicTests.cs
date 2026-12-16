@@ -578,6 +578,33 @@ public class BackwardsTests
     private static Cut C(double a, double b, int source = 0) => new(TimeSpan.FromSeconds(a), TimeSpan.FromSeconds(b), source);
 
     [Fact]
+    public void AReversedPieceRunsBackThroughItsFile()
+    {
+        var r = C(10, 20) with { Reverse = true };
+        Assert.Equal(TimeSpan.FromSeconds(20), r.At(TimeSpan.Zero));
+        Assert.Equal(TimeSpan.FromSeconds(17), r.At(TimeSpan.FromSeconds(3)));
+        Assert.Equal(TimeSpan.FromSeconds(3), r.Within(TimeSpan.FromSeconds(17)));
+        Assert.True(r.FileEnd(false)); // its start as it plays is its end in the file
+        Assert.False(C(10, 20).FileEnd(false));
+
+        // The same piece twice, the second reversed: forwards, then back the same way.
+        List<Cut> cuts = [C(10, 20), r];
+        Assert.Equal((0, TimeSpan.FromSeconds(13)), Sequence.Locate(cuts, TimeSpan.FromSeconds(3)));
+        Assert.Equal((1, TimeSpan.FromSeconds(20)), Sequence.Locate(cuts, TimeSpan.FromSeconds(10)));
+        Assert.Equal((1, TimeSpan.FromSeconds(17)), Sequence.Locate(cuts, TimeSpan.FromSeconds(13)));
+        Assert.Equal((1, TimeSpan.FromSeconds(10)), Sequence.Locate(cuts, TimeSpan.FromSeconds(99)));
+        Assert.Equal(TimeSpan.FromSeconds(13), Sequence.ToResult(cuts, 1, TimeSpan.FromSeconds(17)));
+    }
+
+    [Fact]
+    public void SplittingAReversedPieceKeepsItsLaterHalfFirst()
+    {
+        List<Cut> cuts = [C(10, 20) with { Reverse = true }];
+        Assert.True(VideoCuts.Split(cuts, 0, TimeSpan.FromSeconds(14)));
+        Assert.Equal([C(14, 20) with { Reverse = true }, C(10, 14) with { Reverse = true }], cuts);
+    }
+
+    [Fact]
     public void MostFramesFitsTheBudget()
     {
         Assert.Equal(129, Backwards.MostFrames(new JoinFormat(true, true, 1920, 1080, 30)));
@@ -596,8 +623,9 @@ public class BackwardsTests
     [Fact]
     public void SoundIsJoinedThenTurnedAround()
     {
-        Assert.Equal("[1:a:0]atrim=start=1:end=2,asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[a];[a]areverse[r]",
-            Backwards.SoundFilter([C(1, 2)], [new MediaInfo(true, true)], first: 1));
+        Assert.Equal("[1:a:0]atrim=start=1:end=2,asetpts=PTS-STARTPTS,areverse,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[a]",
+            Backwards.SoundFilter([C(1, 2) with { Reverse = true }], [new MediaInfo(true, true)], first: 1));
+        Assert.DoesNotContain("areverse", Backwards.SoundFilter([C(1, 2)], [new MediaInfo(true, true)])); // only the reversed pieces turn around
         Assert.Equal("ffconcat version 1.0\nfile 'C:\\t\\it'\\''s.mp4'\n", Backwards.PartList([@"C:\t\it's.mp4"]));
     }
 }

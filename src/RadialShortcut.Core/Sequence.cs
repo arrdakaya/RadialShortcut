@@ -35,10 +35,10 @@ public static class Sequence
         {
             var end = start + cuts[i].Length;
             if (t < end)
-                return (i, cuts[i].Start + (t - start));
+                return (i, cuts[i].At(t - start));
             start = end;
         }
-        return (cuts.Count - 1, cuts[^1].End);
+        return (cuts.Count - 1, cuts[^1].At(cuts[^1].Length));
     }
 
     /// <summary>
@@ -50,16 +50,16 @@ public static class Sequence
         if (cuts.Count == 0)
             return (-1, TimeSpan.Zero);
         if (t <= TimeSpan.Zero)
-            return (0, cuts[0].Start);
+            return (0, cuts[0].At(TimeSpan.Zero));
         var start = TimeSpan.Zero;
         for (var i = 0; i < cuts.Count; i++)
         {
             var end = start + cuts[i].Length;
             if (t <= end)
-                return (i, cuts[i].Start + (t - start));
+                return (i, cuts[i].At(t - start));
             start = end;
         }
-        return (cuts.Count - 1, cuts[^1].End);
+        return (cuts.Count - 1, cuts[^1].At(cuts[^1].Length));
     }
 
     /// <summary>Result time of moment <paramref name="at"/> of piece <paramref name="index"/>'s file, kept inside the piece.</summary>
@@ -68,7 +68,7 @@ public static class Sequence
         if (index < 0 || index >= cuts.Count)
             return TimeSpan.Zero;
         var c = cuts[index];
-        var within = at < c.Start ? TimeSpan.Zero : at > c.End ? c.Length : at - c.Start;
+        var within = c.Within(at < c.Start ? c.Start : at > c.End ? c.End : at);
         var start = TimeSpan.Zero;
         for (var i = 0; i < index; i++)
             start += cuts[i].Length;

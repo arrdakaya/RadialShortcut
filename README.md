@@ -35,7 +35,7 @@
 - **Resize and edit** images: crop (free or a fixed ratio), rotate, flip, straighten, exact pixel size or percent,
   and save as PNG, JPG or WebP at the quality you choose; rotate, flip or crop video
 - **Edit video**: a timeline editor for one or more videos: split, delete, drag pieces to reorder and
-  their edges to trim, and play the result straight through; crop the picture to one window, drop the sound, play it backwards, or save as GIF
+  their edges to trim, and play the result straight through; crop the picture to one window, drop the sound, play any piece backwards, or save as GIF
 - **Annotate** images, **remove backgrounds**
 - **Download** video or audio from a link
 - **Unlock** a file or folder by closing whatever holds it, straight from Windows' "in use" dialog

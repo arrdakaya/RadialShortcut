@@ -3,12 +3,24 @@ using System.Text;
 
 namespace RadialShortcut.Core;
 
-/// <summary>One kept piece, from Start to End of source file number Source.</summary>
-public readonly record struct Cut(TimeSpan Start, TimeSpan End, int Source = 0)
+/// <summary>
+/// One kept piece, from Start to End of source file number Source. A Reverse piece plays from its
+/// End back to its Start in the result; the pieces around it play as they are.
+/// </summary>
+public readonly record struct Cut(TimeSpan Start, TimeSpan End, int Source = 0, bool Reverse = false)
 {
     public TimeSpan Length => End - Start;
 
     public bool Contains(TimeSpan t) => t >= Start && t < End;
+
+    /// <summary>The moment of the file shown <paramref name="within"/> into the piece as it plays.</summary>
+    public TimeSpan At(TimeSpan within) => Reverse ? End - within : Start + within;
+
+    /// <summary>How far into the piece, as it plays, moment <paramref name="at"/> of the file is shown.</summary>
+    public TimeSpan Within(TimeSpan at) => Reverse ? End - at : at - Start;
+
+    /// <summary>Whether the edge the piece starts (false) or ends (true) with as it plays is its End in the file.</summary>
+    public bool FileEnd(bool end) => end != Reverse;
 }
 
 /// <summary>The picture and sound every piece is brought to when pieces of different files are joined.</summary>
@@ -99,7 +111,7 @@ public static class VideoCuts
             if (video)
                 graph.Append($"[{c.Source}:v:0]trim={Range(c)},setpts=PTS-STARTPTS{Then(crops, c.Source)}[v{i}];");
             if (audio)
-                graph.Append($"[{c.Source}:a:0]atrim={Range(c)},asetpts=PTS-STARTPTS[a{i}];");
+                graph.Append($"[{c.Source}:a:0]atrim={Range(c)},asetpts=PTS-STARTPTS{Turned(c)}[a{i}];");
         }
         return Concat(graph, cuts.Count, video, audio);
     }
@@ -128,7 +140,7 @@ public static class VideoCuts
             if (format.Audio)
             {
                 graph.Append(source.Audio
-                    ? $"[{c.Source}:a:0]atrim={Range(c)},asetpts=PTS-STARTPTS,aresample={JoinFormat.SampleRate},"
+                    ? $"[{c.Source}:a:0]atrim={Range(c)},asetpts=PTS-STARTPTS{Turned(c)},aresample={JoinFormat.SampleRate},"
                     : $"anullsrc=r={JoinFormat.SampleRate}:cl=stereo,atrim=duration={Seconds(c.Length)},");
                 graph.Append($"aformat=sample_fmts=fltp:sample_rates={JoinFormat.SampleRate}:channel_layouts=stereo[a{i}];");
             }
@@ -211,8 +223,9 @@ public static class VideoCuts
         var c = cuts[index];
         if (at - c.Start < Shortest || c.End - at < Shortest)
             return false;
-        cuts[index] = c with { End = at };
-        cuts.Insert(index + 1, c with { Start = at });
+        // A reversed piece plays its later half first.
+        cuts[index] = c.Reverse ? c with { Start = at } : c with { End = at };
+        cuts.Insert(index + 1, c.Reverse ? c with { End = at } : c with { Start = at });
         return true;
     }
 
@@ -220,6 +233,9 @@ public static class VideoCuts
 
     private static string Then(IReadOnlyList<string?>? filters, int input) =>
         filters is not null && input < filters.Count && !string.IsNullOrEmpty(filters[input]) ? "," + filters[input] : "";
+
+    /// <summary>A reversed piece's sound is turned around on its own; sound is small enough to hold whole.</summary>
+    private static string Turned(Cut c) => c.Reverse ? ",areverse" : "";
 
     private static string Range(Cut c) => $"start={Seconds(c.Start)}:end={Seconds(c.End)}";
 
@@ -250,12 +266,12 @@ public static class VideoCuts
 }
 
 /// <summary>
-/// "Tersten oynat": the result played from its end to its start. ffmpeg's reverse filter keeps every
-/// frame of its input in memory until the input ends, which for a whole recording is gigabytes. So
-/// the result is first made forwards in stretches of a few seconds, each starting on a keyframe,
-/// then each stretch is turned around on its own and they are joined last first. Every frame is
-/// decoded once per pass, however few keyframes the files have. The sound takes far less room and
-/// is turned around in one go.
+/// "Tersten": a piece played from its end to its start. ffmpeg's reverse filter keeps every frame
+/// of its input in memory until the input ends, which for a long piece is gigabytes. So the piece
+/// is first made forwards in stretches of a few seconds, each starting on a keyframe, then each
+/// stretch is turned around on its own and they are joined last first. Every frame is decoded once
+/// per pass, however few keyframes the files have. The sound takes far less room and is turned
+/// around in one go.
 /// </summary>
 public static class Backwards
 {
@@ -288,18 +304,18 @@ public static class Backwards
     }
 
     /// <summary>
-    /// A -filter_complex that joins the pieces' sound as <see cref="VideoCuts.JoinFilter"/> does and
-    /// turns it around, ending in [r]. The files are inputs <paramref name="first"/>, first + 1 and so
-    /// on, since input 0 may be the reversed picture.
+    /// A -filter_complex that joins the pieces' sound as <see cref="VideoCuts.JoinFilter"/> does, the
+    /// reversed pieces' turned around, ending in [a]. The files are inputs <paramref name="first"/>,
+    /// first + 1 and so on, since input 0 may be the joined picture.
     /// </summary>
     public static string SoundFilter(IReadOnlyList<Cut> cuts, IReadOnlyList<MediaInfo> inputs, int first = 0)
     {
         var shifted = cuts.Select(c => c with { Source = c.Source + first }).ToList();
         var padded = Enumerable.Repeat(new MediaInfo(false, false), first).Concat(inputs).ToList();
-        return VideoCuts.JoinFilter(shifted, padded, new JoinFormat(false, true, 0, 0, 0)) + ";[a]areverse[r]";
+        return VideoCuts.JoinFilter(shifted, padded, new JoinFormat(false, true, 0, 0, 0));
     }
 
-    /// <summary>An ffconcat list that plays the reversed stretches, already in order, one after another.</summary>
+    /// <summary>An ffconcat list that plays the parts, already in order, one after another.</summary>
     public static string PartList(IEnumerable<string> parts)
     {
         var list = new StringBuilder("ffconcat version 1.0\n");

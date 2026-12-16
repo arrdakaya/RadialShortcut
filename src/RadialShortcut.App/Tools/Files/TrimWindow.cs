@@ -35,6 +35,9 @@ internal sealed class TrimWindow : Window
         public bool Opened, Failed;
         public bool Removed; // taken out of the list; kept so the other files keep their numbers, and back once a piece uses it again
         public TimeSpan? Pending; // where to go once it has opened
+        public MediaElement? Back; // the file backwards (see ReversedPreview), for its reversed pieces; null until made
+        public bool BackStarted, BackOpened;
+        public TimeSpan BackLength;
         public Border? Row;
         public TextBlock? Detail;
         public Image? Thumb;
@@ -61,10 +64,11 @@ internal sealed class TrimWindow : Window
     private readonly Grid _stage = new() { Background = Brushes.Black };
     private readonly Canvas _cropLayer = new() { ClipToBounds = true };
     private readonly Button _cropButton;
-    private readonly CheckBox _muteBox = Option(T("Sesi kaldır", "Remove sound"),
-        T("Kaydedilen videoda ses olmaz; hızlı kaydette de çalışır.", "The saved video has no sound; works with quick save too."));
-    private readonly CheckBox _reverseBox = Option(T("Tersten", "Reverse"),
-        T("Kaydedilen video sondan başa oynar, sesi de. Önizleme düz oynar; hızlı kaydet de tam kaydeder.", "The saved video plays from its end to its start, sound too. The preview plays forward; quick save saves exactly too."));
+    private readonly Button _muteButton, _reverseButton;
+    private bool _mute; // what the sound button says: the preview follows it, and so does the saved file
+    private long _stepLast; // a reversed piece stepped through: when the playhead last moved on
+    private bool _onBack; // the shown file's backwards copy is in view instead of its player
+    private readonly string _backFolder = Path.Combine(Path.GetTempPath(), $"rs-back-{Guid.NewGuid():N}");
     private bool _cropping; // the picture takes the mouse to draw, move and size the crop
     private CropEdges? _cropDrag; // what the mouse holds; None while a new area is being drawn
     private Point _cropAnchor; // where the drag started, as a share of the picture
@@ -203,13 +207,13 @@ internal sealed class TrimWindow : Window
         // Editing on the left, saving on the right.
         var edit = new WrapPanel { Orientation = Orientation.Horizontal };
         edit.Children.Add(_playButton = Button(T("▶ Oynat (Space)", "▶ Play (Space)"), PlayPause, tip: T("Sonucu baştan sona, parçalar arka arkaya oynat", "Play the result, the pieces one after another"), first: true));
+        edit.Children.Add(_reverseButton = Button("", ToggleReverse, tip: T("Seçili parça sondan başa oynar, öbür parçalar olduğu gibi kalır: aynı videoyu iki kez koyup birini ters çevirirsen ileri sonra geri oynar. Sesi de tersten olur. Önizleme için ters kopya ilk seferde birkaç saniyede hazırlanır; o sırada kare kare gösterilir. Ters parçası olan video her zaman tam kaydedilir.", "The selected piece plays from its end to its start; the other pieces stay as they are: put the same video in twice and reverse one, and it plays forwards then back. Its sound is reversed too. The preview's backwards copy takes a few seconds to make the first time; until then it is shown frame by frame. A video with a reversed piece is always saved exactly.")));
+        edit.Children.Add(_muteButton = Button("", ToggleMute, tip: T("Sesi kapatır: önizlemede de, kaydedilen dosyada da. Hızlı kaydette de çalışır.", "Turns the sound off: in the preview and in the saved file. Works with quick save too.")));
         edit.Children.Add(Button(T("Böl (S)", "Split (S)"), Split, tip: T("Oynatma noktasındaki parçayı ikiye böl", "Split the piece at the playhead")));
         edit.Children.Add(Button(T("Sil (Del)", "Delete (Del)"), Delete, tip: T("Seçili parçayı sil", "Delete the selected piece")));
         edit.Children.Add(Button(T("Geri al", "Undo"), Undo, tip: "Ctrl+Z"));
         edit.Children.Add(_cropButton = Button(T("Görüntüyü kırp (C)", "Crop picture (C)"), ToggleCrop, tip: T("Görüntüde yalnızca bir pencereyi ya da bölgeyi bırak: üzerine sürükleyerek alan seç. Gösterilen dosyanın tüm parçalarına uygulanır.", "Keep only a window or region of the picture: drag over it to pick the area. Applies to every piece of the shown file.")));
         var save = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
-        save.Children.Add(_reverseBox);
-        save.Children.Add(_muteBox);
         save.Children.Add(Button(T("GIF olarak kaydet", "Save as GIF"), () => _ = SaveAsync(exact: true, gif: true), tip: T($"Paylaşmak için hareketli GIF: saniyede {VideoCuts.GifFps} kare, en fazla {VideoCuts.GifWidth} piksel genişlik, sessiz. Kısa kayıtlarda iyi sonuç verir; uzun olanlar büyük dosya olur.", $"An animated GIF to share: {VideoCuts.GifFps} frames a second, at most {VideoCuts.GifWidth} pixels wide, no sound. Best for short clips; long ones make big files.")));
         save.Children.Add(Button(T("Hızlı kaydet", "Quick save"), () => _ = SaveAsync(exact: false), tip: T("Anında, ama kesimler önceki anahtar kareye kayar. Kırpılmış görüntü ve biçimleri farklı dosyalar yine de tam kaydedilir.", "Instant, but cuts snap to the keyframe before. A cropped picture and files of different formats are still saved exactly.")));
         save.Children.Add(Button(T("Kaydet (Enter)", "Save (Enter)"), () => _ = SaveAsync(exact: true), primary: true, tip: T("Kesimler tam karesinde olur; farklı boyuttaki videolar ilk videonun boyutuna getirilir", "Cuts land on the exact frame; videos of other sizes are fitted to the first one's")));
@@ -338,7 +342,11 @@ internal sealed class TrimWindow : Window
             _tick.Stop();
             CompositionTarget.Rendering -= OnFrame;
             foreach (var m in _media)
+            {
                 m.Player.Close();
+                m.Back?.Close();
+            }
+            _ = DeleteLaterAsync(_backFolder);
         };
         PreviewKeyDown += OnKey;
         // By the character, not the key: on a Turkish Q keyboard . and , aren't on the OEM keys a US layout uses.
@@ -363,6 +371,7 @@ internal sealed class TrimWindow : Window
                 _ = AddFilesAsync(dropped, null);
         };
         Loaded += (_, _) => _ = AddFilesAsync(files, null);
+        ShowToggles();
         Refresh();
     }
 
@@ -481,11 +490,11 @@ internal sealed class TrimWindow : Window
                 m.Pending = null;
                 player.Position = at;
             }
-            if (_playing && source == _current)
+            if (_playing && source == _current && !PlayingReversed)
                 player.Play();
             else
                 player.Pause();
-            player.IsMuted = false;
+            player.IsMuted = _mute;
             if (source == _current)
                 DrawCrop();
         };
@@ -501,7 +510,7 @@ internal sealed class TrimWindow : Window
             // Only for such a piece, and once: the render loop may have gone on already, and a second
             // step would skip the next piece when it is in this same file.
             if (_playing && _settled && _playPiece >= 0 && _playPiece < _cuts.Count && _cuts[_playPiece] is var c
-                && c.Source == source && c.End >= _sources[source].Length - TimeSpan.FromSeconds(0.5))
+                && c.Source == source && !c.Reverse && c.End >= _sources[source].Length - TimeSpan.FromSeconds(0.5))
                 Advance();
         };
         player.Source = new Uri(file);
@@ -651,6 +660,7 @@ internal sealed class TrimWindow : Window
     {
         if (source == _current || source < 0 || source >= _media.Count)
             return;
+        ShowBack(false);
         if (Player is { } old)
         {
             old.Pause();
@@ -729,6 +739,213 @@ internal sealed class TrimWindow : Window
         Update();
     }
 
+    /// <summary>
+    /// Turns the selected piece around, or the one under the playhead: it plays from its end to its
+    /// start, and back again on a second press. The other pieces stay as they are.
+    /// </summary>
+    private void ToggleReverse()
+    {
+        var i = HasSelection ? _selected : HeadPiece.Index;
+        if (i < 0)
+        {
+            Say(T("Önce şeritte ters çevrilecek parçaya tıkla.", "Click the piece to reverse on the strip first."));
+            return;
+        }
+        var playing = _playing;
+        Pause();
+        Remember();
+        _cuts[i] = _cuts[i] with { Reverse = !_cuts[i].Reverse };
+        _selected = i;
+        Refresh();
+        SetHead(_starts[i]);
+        if (playing)
+            Play();
+    }
+
+    /// <summary>Whether the piece playing now is a reversed one, which the render loop steps through.</summary>
+    private bool PlayingReversed => _playing && _playPiece >= 0 && _playPiece < _cuts.Count && _cuts[_playPiece].Reverse;
+
+    private void ToggleMute()
+    {
+        _mute = !_mute;
+        foreach (var m in _media)
+        {
+            if (m.Opened)
+                m.Player.IsMuted = _mute;
+            if (m.BackOpened)
+                m.Back!.IsMuted = _mute;
+        }
+        ShowToggles();
+    }
+
+    /// <summary>
+    /// The two toggles look pressed while they are on, like the crop button: Reverse while the
+    /// selected piece is reversed, Sound off while the sound is.
+    /// </summary>
+    private void ShowToggles()
+    {
+        var reversed = HasSelection && _cuts[_selected].Reverse;
+        _reverseButton.Content = reversed ? T("◀ Parça tersten (R)", "◀ Piece reversed (R)") : T("◀ Parçayı tersten (R)", "◀ Reverse piece (R)");
+        _muteButton.Content = _mute ? T("🔇 Ses kapalı (M)", "🔇 Sound off (M)") : T("🔊 Ses açık (M)", "🔊 Sound on (M)");
+        foreach (var (button, on) in (ReadOnlySpan<(Button, bool)>)[(_reverseButton, reversed), (_muteButton, _mute)])
+        {
+            button.Background = on ? _accent : _raised;
+            button.Foreground = on ? Brushes.White : _text;
+        }
+    }
+
+    /// <summary>A reversed piece playing from the backwards copy: the playhead follows it, and at the piece's start in the file it goes on.</summary>
+    private void FollowBack(long now)
+    {
+        var cut = _cuts[_playPiece];
+        var m = _media[cut.Source];
+        var at = m.BackLength - m.Back!.Position;
+        if (!_settled)
+        {
+            // Right after a seek Position can still read the old spot; wait until it has arrived.
+            if (at > cut.Start && at <= cut.End + TimeSpan.FromSeconds(0.5) || now - _playSince > 1000)
+                _settled = true;
+            return;
+        }
+        if (at <= cut.Start)
+        {
+            Advance();
+            return;
+        }
+        _head = Sequence.ToResult(_cuts, _playPiece, at);
+        if (_view.Showing(_head, Total) is var shown && shown != _view)
+            SetView(shown);
+        PlacePlayhead();
+    }
+
+    /// <summary>Where moment <paramref name="at"/> of the file is in its backwards copy.</summary>
+    private static TimeSpan BackAt(Media m, TimeSpan at)
+    {
+        var p = m.BackLength - at;
+        return p < TimeSpan.Zero ? TimeSpan.Zero : p > m.BackLength ? m.BackLength : p;
+    }
+
+    /// <summary>Shows the shown file's backwards copy in place of its player, or the player again.</summary>
+    private void ShowBack(bool back)
+    {
+        if (_current < 0 || _current >= _media.Count)
+            return;
+        var m = _media[_current];
+        back &= m.BackOpened;
+        if (back == _onBack)
+            return;
+        _onBack = back;
+        m.Player.Visibility = back ? Visibility.Hidden : Visibility.Visible;
+        if (m.Back is { } b)
+        {
+            b.Visibility = back ? Visibility.Visible : Visibility.Hidden;
+            if (!back)
+                b.Pause();
+        }
+    }
+
+    /// <summary>
+    /// Starts making file <paramref name="source"/>'s backwards copy, once, when a piece of it is
+    /// reversed. Without ffmpeg, or if it fails, reversed pieces are stepped through instead.
+    /// </summary>
+    private void EnsureBack(int source)
+    {
+        if (source < 0 || source >= _media.Count || _closed)
+            return;
+        var m = _media[source];
+        if (m.BackStarted || !File.Exists(ToolDeps.PathOf(ToolDeps.Ffmpeg)))
+            return;
+        m.BackStarted = true;
+        _ = MakeBackAsync(source, m);
+    }
+
+    private async Task MakeBackAsync(int source, Media m)
+    {
+        string path;
+        try
+        {
+            Directory.CreateDirectory(_backFolder);
+            var file = _sources[source].File;
+            var cancel = _stripCancel.Token;
+            path = await Task.Run(() => ReversedPreview.MakeAsync(file, _backFolder, cancel));
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or OperationCanceledException or System.ComponentModel.Win32Exception)
+        {
+            return; // the preview steps through reversed pieces instead; saving doesn't need the copy
+        }
+        if (_closed)
+            return;
+        var back = new MediaElement
+        {
+            LoadedBehavior = MediaState.Manual,
+            ScrubbingEnabled = true,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Hidden,
+            IsMuted = true, // until it is paused again: opening plays it for a moment
+        };
+        back.MediaOpened += (_, _) =>
+        {
+            back.Pause();
+            back.IsMuted = _mute;
+            m.BackLength = back.NaturalDuration.HasTimeSpan ? back.NaturalDuration.TimeSpan : _sources[source].Length;
+            m.BackOpened = true;
+            // A reversed piece of this file stepping along right now goes over to the copy.
+            if (PlayingReversed && _cuts[_playPiece] is var c && c.Source == source && !_onBack)
+                StartPiece(_playPiece, c.At(_head - _starts[_playPiece]));
+        };
+        back.MediaEnded += (_, _) =>
+        {
+            // A piece that runs back to the file's start never reaches it by position; go on.
+            if (_playing && _onBack && _settled && _playPiece >= 0 && _playPiece < _cuts.Count && _cuts[_playPiece] is var c
+                && c.Source == source && c.Reverse && c.Start <= TimeSpan.FromSeconds(0.5))
+                Advance();
+        };
+        m.Back = back;
+        _stage.Children.Insert(_stage.Children.Count - 1, back); // under the crop layer
+        back.Source = new Uri(path);
+        back.Play(); // opens it; MediaOpened pauses again
+    }
+
+    /// <summary>Removes the backwards copies once their players have let go of them.</summary>
+    private static async Task DeleteLaterAsync(string folder)
+    {
+        for (var tries = 0; tries < 5 && Directory.Exists(folder); tries++)
+        {
+            await Task.Delay(1000);
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    /// <summary>
+    /// A reversed piece playing, once per rendered frame. MediaElement only plays forwards, so the
+    /// playhead moves on by the time that passed and the frame there is shown, at most every
+    /// <see cref="SeekEvery"/> ms like a scrub, going back through the file.
+    /// </summary>
+    private void StepReversed(long now)
+    {
+        var cut = _cuts[_playPiece];
+        _head += TimeSpan.FromMilliseconds(now - _stepLast);
+        _stepLast = now;
+        var within = _head - _starts[_playPiece];
+        if (within >= cut.Length)
+        {
+            Advance();
+            return;
+        }
+        _scrubTo = (cut.Source, cut.At(within));
+        if (_view.Showing(_head, Total) is var shown && shown != _view)
+            SetView(shown);
+        PlacePlayhead();
+    }
+
     private void Pause()
     {
         if (!_playing)
@@ -736,6 +953,13 @@ internal sealed class TrimWindow : Window
         _playing = false;
         _playPiece = _cued = -1;
         Player?.Pause();
+        if (_onBack)
+        {
+            // The player shows the frame where the copy stopped.
+            ShowBack(false);
+            if (HeadPiece is var (i, at) && i >= 0)
+                SeekSource(_cuts[i].Source, at);
+        }
         _playButton.Content = T("▶ Oynat (Space)", "▶ Play (Space)");
         Update();
     }
@@ -748,14 +972,34 @@ internal sealed class TrimWindow : Window
         ShowSource(cut.Source);
         if (seek)
             SeekSource(cut.Source, at);
-        _media[cut.Source].Player.Play();
+        _playSince = _stepLast = Environment.TickCount64;
         _settled = !seek;
-        _playSince = Environment.TickCount64;
+        var m = _media[cut.Source];
+        if (cut.Reverse)
+        {
+            m.Player.Pause();
+            _head = Sequence.ToResult(_cuts, index, at);
+            if (m.BackOpened)
+            {
+                // The backwards copy plays on its own, sound too.
+                ShowBack(true);
+                m.Back!.Position = BackAt(m, at);
+                m.Back.Play();
+                _settled = false;
+            }
+            else
+                ShowBack(false); // until it is made, the render loop steps the player back
+        }
+        else
+        {
+            ShowBack(false);
+            m.Player.Play();
+        }
         _cued = -1;
         if (index + 1 < _cuts.Count && _cuts[index + 1].Source != cut.Source)
         {
             // Its player is paused out of sight: going there is then only showing it and pressing play.
-            SeekSource(_cuts[index + 1].Source, _cuts[index + 1].Start);
+            SeekSource(_cuts[index + 1].Source, _cuts[index + 1].At(TimeSpan.Zero));
             _cued = index + 1;
         }
     }
@@ -776,8 +1020,8 @@ internal sealed class TrimWindow : Window
         var cut = _cuts[_playPiece];
         var n = _cuts[next];
         // A piece that goes on where the last stopped, as after a split, plays on without a seek.
-        var seamless = n.Source == cut.Source && Math.Abs((n.Start - cut.End).TotalMilliseconds) < 60;
-        StartPiece(next, n.Start, seek: !seamless && _cued != next);
+        var seamless = n.Source == cut.Source && !cut.Reverse && !n.Reverse && Math.Abs((n.Start - cut.End).TotalMilliseconds) < 60;
+        StartPiece(next, n.At(TimeSpan.Zero), seek: !seamless && _cued != next);
         if (!seamless && _cued == next)
             _settled = false;
     }
@@ -804,6 +1048,14 @@ internal sealed class TrimWindow : Window
         if (_playPiece < 0 || _playPiece >= _cuts.Count)
         {
             Pause();
+            return;
+        }
+        if (_cuts[_playPiece].Reverse)
+        {
+            if (_onBack)
+                FollowBack(now);
+            else
+                StepReversed(now);
             return;
         }
         var cut = _cuts[_playPiece];
@@ -877,6 +1129,12 @@ internal sealed class TrimWindow : Window
             case Key.S:
                 Split();
                 break;
+            case Key.R when mods == ModifierKeys.None:
+                ToggleReverse();
+                break;
+            case Key.M when mods == ModifierKeys.None:
+                ToggleMute();
+                break;
             case Key.Delete or Key.Back:
                 Delete();
                 break;
@@ -939,7 +1197,7 @@ internal sealed class TrimWindow : Window
         var (i, at) = HeadPiece;
         if (i < 0)
             return;
-        var moved = CutEdges.Move(_cuts[i], false, at, _sources[_cuts[i].Source].Length);
+        var moved = CutEdges.Move(_cuts[i], _cuts[i].FileEnd(false), at, _sources[_cuts[i].Source].Length);
         if (moved == _cuts[i])
         {
             Say(T("Oynatma noktası zaten parçanın başında.", "The playhead is already at the start of the piece."));
@@ -958,7 +1216,7 @@ internal sealed class TrimWindow : Window
         var (i, at) = Sequence.LocateEnd(_cuts, _head); // on a seam: the piece that ends there
         if (i < 0)
             return;
-        var moved = CutEdges.Move(_cuts[i], true, at, _sources[_cuts[i].Source].Length);
+        var moved = CutEdges.Move(_cuts[i], _cuts[i].FileEnd(true), at, _sources[_cuts[i].Source].Length);
         if (moved == _cuts[i])
         {
             Say(T("Oynatma noktası zaten parçanın sonunda.", "The playhead is already at the end of the piece."));
@@ -1097,9 +1355,11 @@ internal sealed class TrimWindow : Window
                 break;
             case Press.Edge:
                 // The view holds still while the edge moves, so the strip doesn't rescale under the mouse.
+                // On a reversed piece the left edge is its end in the file, and moving right goes back in it.
                 var by = StripTime(p.X) - _edgeDown;
-                var to = (_edge.End ? _edgeCut.End : _edgeCut.Start) + by;
-                _cuts[_edge.Index] = CutEdges.Move(_edgeCut, _edge.End, to, _sources[_edgeCut.Source].Length);
+                var fileEnd = _edgeCut.FileEnd(_edge.End);
+                var to = (fileEnd ? _edgeCut.End : _edgeCut.Start) + (_edgeCut.Reverse ? -by : by);
+                _cuts[_edge.Index] = CutEdges.Move(_edgeCut, fileEnd, to, _sources[_edgeCut.Source].Length);
                 Relayout();
                 _contentDirty = _overlayDirty = true;
                 ShowEdge();
@@ -1113,7 +1373,7 @@ internal sealed class TrimWindow : Window
         var c = _cuts[_edge.Index];
         _head = _starts[_edge.Index] + (_edge.End ? c.Length : TimeSpan.Zero);
         ShowSource(c.Source);
-        _scrubTo = (c.Source, _edge.End ? c.End - Frame : c.Start);
+        _scrubTo = (c.Source, _edge.End ? c.At(c.Length - Frame) : c.At(c.Reverse ? Frame : TimeSpan.Zero));
         PlacePlayhead();
         Update();
     }
@@ -1172,10 +1432,10 @@ internal sealed class TrimWindow : Window
     /// </summary>
     private void Relayout()
     {
-        if (_press == Press.Edge && !_edge.End && _edge.Index < _cuts.Count && _cuts[_edge.Index].Start > _edgeCut.Start)
+        if (_press == Press.Edge && !_edge.End && _edge.Index < _cuts.Count && _cuts[_edge.Index].Length < _edgeCut.Length)
         {
             _starts = [.. _edgeStarts];
-            _starts[_edge.Index] += _cuts[_edge.Index].Start - _edgeCut.Start;
+            _starts[_edge.Index] += _edgeCut.Length - _cuts[_edge.Index].Length;
         }
         else
             _starts = Sequence.Starts(_cuts);
@@ -1442,6 +1702,9 @@ internal sealed class TrimWindow : Window
     private void Refresh()
     {
         _message = null;
+        foreach (var c in _cuts)
+            if (c.Reverse)
+                EnsureBack(c.Source);
         if (_selected >= _cuts.Count)
             _selected = _cuts.Count - 1;
         Relayout();
@@ -1548,8 +1811,8 @@ internal sealed class TrimWindow : Window
                     var first = Math.Max(0, Math.Floor(-x0 / slot));
                     for (var x = x0 + first * slot; x < Math.Min(x1, w); x += slot)
                     {
-                        var at = c.Start + (_view.ToTime(x + slot / 2, w) - _starts[i]);
-                        var f = FilmStrip.Nearest(strip.Times, at > c.End ? c.End : at);
+                        var at = c.At(_view.ToTime(x + slot / 2, w) - _starts[i]);
+                        var f = FilmStrip.Nearest(strip.Times, at > c.End ? c.End : at < c.Start ? c.Start : at);
                         dc.DrawImage(strip.Frames[f], new Rect(x, RulerHeight, slot, ThumbHeight));
                     }
                     dc.Pop();
@@ -1559,8 +1822,10 @@ internal sealed class TrimWindow : Window
                     // One line per pixel, as loud as the loudest moment under it, scaled to the file's loudest.
                     for (var px = Math.Max(0, Math.Ceiling(x0)); px < Math.Min(x1, w); px++)
                     {
-                        var a = c.Start + (_view.ToTime(px, w) - _starts[i]);
-                        var b = c.Start + (_view.ToTime(px + 1, w) - _starts[i]);
+                        var a = c.At(_view.ToTime(px, w) - _starts[i]);
+                        var b = c.At(_view.ToTime(px + 1, w) - _starts[i]);
+                        if (c.Reverse)
+                            (a, b) = (b, a);
                         var peak = Waveform.Max(peaks, a.TotalSeconds * perSecond, b.TotalSeconds * perSecond);
                         var h = Math.Max(0.5, peak / strip.Loudest * (WaveHeight / 2 - 2));
                         g.BeginFigure(new Point(px + 0.5, mid - h), false, false);
@@ -1598,7 +1863,8 @@ internal sealed class TrimWindow : Window
                 dc.DrawRectangle(Dimmed, null, box);
             if (box.Width >= 22)
             {
-                var number = new FormattedText((i + 1).ToString(CultureInfo.CurrentCulture), CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, 10, Brushes.White, dpi);
+                var label = (i + 1).ToString(CultureInfo.CurrentCulture) + (_cuts[i].Reverse ? " ◀" : "");
+                var number = new FormattedText(label, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, 10, Brushes.White, dpi);
                 var badge = new Rect(Math.Max(x0, 0) + 3, RulerHeight + 3, number.Width + 8, number.Height + 2);
                 if (badge.Right < x1)
                 {
@@ -1640,6 +1906,7 @@ internal sealed class TrimWindow : Window
 
     private void Update()
     {
+        ShowToggles(); // the selection may have changed
         if (_message is not null)
         {
             _info.Text = _message;
@@ -1659,14 +1926,15 @@ internal sealed class TrimWindow : Window
                 $"Drag over the picture to pick the area · hold inside: move · edges and corners: resize · Del remove · Enter or C done{area}");
             return;
         }
-        var hint = T("Space oynat · parçaya tıkla: seç, sürükle: taşı, kenarından: kısalt · S böl · Del sil · I / O başını / sonunu buraya al · ← → sar (Shift ×5, , . kare) · tekerlek yakınlaştır (Shift kaydır) · C kırp · Ctrl+Z geri al",
-            "Space play · click a piece: select, drag: move, its edge: trim · S split · Del delete · I / O bring its start / end here · ← → seek (Shift ×5, , . frame) · wheel zooms (Shift scrolls) · C crop · Ctrl+Z undo");
+        var hint = T("Space oynat · parçaya tıkla: seç, sürükle: taşı, kenarından: kısalt · S böl · Del sil · I / O başını / sonunu buraya al · ← → sar (Shift ×5, , . kare) · tekerlek yakınlaştır (Shift kaydır) · R parçayı tersten · M ses · C kırp · Ctrl+Z geri al",
+            "Space play · click a piece: select, drag: move, its edge: trim · S split · Del delete · I / O bring its start / end here · ← → seek (Shift ×5, , . frame) · wheel zooms (Shift scrolls) · R reverse piece · M sound · C crop · Ctrl+Z undo");
         var piece = "";
         if (HasSelection)
         {
             var c = _cuts[_selected];
             var file = _sources.Count > 1 ? $"{Path.GetFileName(_sources[c.Source].File)} " : "";
-            piece = T($"   ·   parça {_selected + 1}: {file}{Format(c.Start)} – {Format(c.End)}", $"   ·   piece {_selected + 1}: {file}{Format(c.Start)} – {Format(c.End)}");
+            var range = c.Reverse ? $"{Format(c.End)} → {Format(c.Start)}{T(" (tersten)", " (reversed)")}" : $"{Format(c.Start)} – {Format(c.End)}";
+            piece = T($"   ·   parça {_selected + 1}: {file}{range}", $"   ·   piece {_selected + 1}: {file}{range}");
         }
         _info.Text = $"{Format(_head)} / {Format(Total)}{piece}{area}   ·   {hint}";
     }
@@ -1700,15 +1968,15 @@ internal sealed class TrimWindow : Window
         var (used, renumbered) = VideoCuts.Inputs(cuts);
         var files = used.Select(i => Path.GetFullPath(_sources[i].File)).ToList();
         var crops = used.Select(i => _sources[i].Crop).ToList();
-        var reverse = _reverseBox.IsChecked == true;
+        var reverse = cuts.Exists(c => c.Reverse);
         exact |= gif || reverse || crops.Any(c => c is not null); // a GIF, a reversed or a cropped picture has to be encoded again
         var length = VideoCuts.Total(cuts);
-        var suffix = reverse ? T(" (ters)", " (reversed)") : cuts.Count == 1 ? T(" (kırpılmış)", " (trimmed)") : T(" (birleştirilmiş)", " (joined)");
+        var suffix = cuts.Count == 1 && reverse ? T(" (ters)", " (reversed)") : cuts.Count == 1 ? T(" (kırpılmış)", " (trimmed)") : T(" (birleştirilmiş)", " (joined)");
         var verb = gif ? T("GIF yapılıyor", "Making a GIF") : reverse ? T("Ters çevriliyor", "Reversing") : cuts.Count == 1 ? T("Kırpılıyor", "Trimming") : T("Birleştiriliyor", "Joining");
-        var output = new Output(exact, _muteBox.IsChecked == true, gif, suffix, length, reverse);
+        var output = new Output(exact, _mute, gif, suffix, length);
         Close();
         await FileJobs.RunAsync("trim", verb, [files[0]], anchor, async (_, progress, cancel) =>
-            reverse ? await BackwardsAsync(files, renumbered, crops, output, progress, cancel)
+            reverse ? await WithReversedAsync(files, renumbered, crops, output, progress, cancel)
             : files.Count == 1
                 ? await OneFileAsync(files[0], renumbered, crops[0], output, progress, cancel)
                 : await ManyFilesAsync(files, renumbered, crops, output, progress, cancel));
@@ -1716,9 +1984,9 @@ internal sealed class TrimWindow : Window
 
     /// <summary>
     /// How to save: Exact re-encodes, Mute leaves the sound out, Gif makes an animated GIF (always
-    /// exact, never with sound), Reverse plays the result from its end to its start (always exact).
+    /// exact, never with sound).
     /// </summary>
-    private sealed record Output(bool Exact, bool Mute, bool Gif, string Suffix, TimeSpan Length, bool Reverse = false);
+    private sealed record Output(bool Exact, bool Mute, bool Gif, string Suffix, TimeSpan Length);
 
     private static string[] Encode(bool video, bool audio) =>
         [.. video ? ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"] : (string[])[],
@@ -1814,12 +2082,13 @@ internal sealed class TrimWindow : Window
     }
 
     /// <summary>
-    /// The result backwards (see <see cref="Backwards"/>): the picture is made forwards into stretch
-    /// files in one pass, each stretch is turned around on its own, and the turned stretches are
-    /// joined last first without encoding them again. The sound is cut, joined and turned around in
-    /// that last pass.
+    /// Pieces some of which play backwards (see <see cref="Backwards"/>). Each piece's picture is made
+    /// on its own at the joined size: a forward piece in one pass, a reversed one forwards into
+    /// stretch files that are each turned around and put last first. The parts, all encoded alike,
+    /// are joined without encoding them again, and the sound, each reversed piece's turned around,
+    /// is cut and joined in that last pass.
     /// </summary>
-    private static async Task<string> BackwardsAsync(List<string> files, List<Cut> cuts, List<CropArea?> crops, Output o, Action<double> progress, CancellationToken cancel)
+    private static async Task<string> WithReversedAsync(List<string> files, List<Cut> cuts, List<CropArea?> crops, Output o, Action<double> progress, CancellationToken cancel)
     {
         var infos = new List<MediaInfo>();
         foreach (var file in files)
@@ -1833,47 +2102,70 @@ internal sealed class TrimWindow : Window
 
         if (!video)
         {
-            await Ffmpeg.RunAsync(files[0], ["-filter_complex", Backwards.SoundFilter(cuts, infos), "-map", "[r]", .. aac], output, progress, cancel,
+            await Ffmpeg.RunAsync(files[0], ["-filter_complex", Backwards.SoundFilter(cuts, infos), "-map", "[a]", .. aac], output, progress, cancel,
                 length: o.Length, moreInputs: files.Skip(1));
             return output;
         }
 
-        // Forwards 40%, turning around 50%, joining 10%.
-        const double Forwards = 40, Turning = 50;
+        // The pieces take 90%, a reversed one twice as long as a forward one; joining the last 10%.
+        const double Pieces = 90;
+        var work = cuts.Sum(c => c.Length.TotalSeconds * (c.Reverse ? 2 : 1));
+        var done = 0.0;
+        Action<double> Share(double seconds) { var from = done; done += seconds; return p => progress(Pieces * (from + seconds * p / 100) / Math.Max(work, 0.001)); }
+
         var folder = Path.Combine(Path.GetTempPath(), $"rs-reverse-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
         try
         {
-            var most = Backwards.MostFrames(format);
-            // Kept close to the original: these frames are encoded once more when they are turned around.
-            await Ffmpeg.RunAsync(files[0],
-                ["-filter_complex", VideoCuts.JoinFilter(cuts, infos, format with { Audio = false }, cropFilters), "-map", "[v]",
-                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", "-force_key_frames", Backwards.KeyFrames(most),
-                 "-f", "segment", "-segment_frames", Backwards.SegmentFrames(o.Length, format.Fps, most), "-reset_timestamps", "1"],
-                Path.Combine(folder, "f%05d.mp4"), p => progress(Forwards * p / 100), cancel, length: o.Length, moreInputs: files.Skip(1));
-
-            var stretches = Directory.GetFiles(folder, "f*.mp4").Order(StringComparer.Ordinal).Reverse().ToList();
             var parts = new List<string>();
-            foreach (var stretch in stretches)
+            var most = Backwards.MostFrames(format);
+            for (var i = 0; i < cuts.Count; i++)
             {
-                var part = Path.Combine(folder, $"r{parts.Count:D5}.mp4");
-                var n = parts.Count;
-                await Ffmpeg.RunAsync(stretch, ["-an", "-vf", "reverse", .. Encode(true, false)], part,
-                    p => progress(Forwards + Turning * (n + p / 100) / stretches.Count), cancel);
-                ToolRunner.TryDelete(stretch);
-                parts.Add(part);
+                var c = cuts[i];
+                // Seeking before -i skips decoding everything up to the piece; the piece then starts at 0.
+                var picture = VideoCuts.JoinFilter([new Cut(TimeSpan.Zero, c.Length)], [infos[c.Source]], format with { Audio = false }, [cropFilters[c.Source]]);
+                string[] before = ["-ss", VideoCuts.Seconds(c.Start)];
+                if (!c.Reverse)
+                {
+                    var part = Path.Combine(folder, $"p{parts.Count:D5}.mp4");
+                    await Ffmpeg.RunAsync(files[c.Source], ["-t", VideoCuts.Seconds(c.Length), "-filter_complex", picture, "-map", "[v]", .. Encode(true, false)],
+                        part, Share(c.Length.TotalSeconds), cancel, before: before, length: c.Length);
+                    parts.Add(part);
+                    continue;
+                }
+
+                // Kept close to the original: these frames are encoded once more when they are turned around.
+                var forwards = Share(c.Length.TotalSeconds);
+                var prefix = $"f{i:D5}-";
+                await Ffmpeg.RunAsync(files[c.Source],
+                    ["-t", VideoCuts.Seconds(c.Length), "-filter_complex", picture, "-map", "[v]",
+                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", "-force_key_frames", Backwards.KeyFrames(most),
+                     "-f", "segment", "-segment_frames", Backwards.SegmentFrames(c.Length, format.Fps, most), "-reset_timestamps", "1"],
+                    Path.Combine(folder, prefix + "%05d.mp4"), forwards, cancel, before: before, length: c.Length);
+
+                var stretches = Directory.GetFiles(folder, prefix + "*.mp4").Order(StringComparer.Ordinal).Reverse().ToList();
+                var turning = Share(c.Length.TotalSeconds);
+                for (var n = 0; n < stretches.Count; n++)
+                {
+                    var part = Path.Combine(folder, $"p{parts.Count:D5}.mp4");
+                    var k = n;
+                    await Ffmpeg.RunAsync(stretches[n], ["-an", "-vf", "reverse", .. Encode(true, false)], part,
+                        p => turning(100 * (k + p / 100) / stretches.Count), cancel);
+                    ToolRunner.TryDelete(stretches[n]);
+                    parts.Add(part);
+                }
             }
 
             var list = Path.Combine(folder, "parts.ffconcat");
             await File.WriteAllTextAsync(list, Backwards.PartList(parts), new System.Text.UTF8Encoding(false), cancel);
-            Action<double> last = p => progress(Forwards + Turning + (100 - Forwards - Turning) * p / 100);
+            Action<double> last = p => progress(Pieces + (100 - Pieces) * p / 100);
             string[] concat = ["-f", "concat", "-safe", "0"];
             if (o.Gif)
                 await Ffmpeg.RunAsync(list, ["-filter_complex", "[0:v:0]null[v]" + VideoCuts.GifTail(format.Width), "-map", "[gif]"], output, last, cancel, before: concat, length: o.Length);
             else if (!audio)
                 await Ffmpeg.RunAsync(list, ["-map", "0:v", "-c", "copy", "-movflags", "+faststart"], output, last, cancel, before: concat, length: o.Length);
             else
-                await Ffmpeg.RunAsync(list, ["-filter_complex", Backwards.SoundFilter(cuts, infos, first: 1), "-map", "0:v", "-map", "[r]", "-c:v", "copy", .. aac],
+                await Ffmpeg.RunAsync(list, ["-filter_complex", Backwards.SoundFilter(cuts, infos, first: 1), "-map", "0:v", "-map", "[a]", "-c:v", "copy", .. aac],
                     output, last, cancel, before: concat, length: o.Length, moreInputs: files);
             return output;
         }
@@ -1903,16 +2195,6 @@ internal sealed class TrimWindow : Window
             ToolRunner.TryDelete(list);
         }
     }
-
-    private static CheckBox Option(string label, string tip) => new()
-    {
-        Content = label,
-        Foreground = Palette.Text,
-        Focusable = false, // Space belongs to the player
-        VerticalAlignment = VerticalAlignment.Center,
-        Margin = new Thickness(0, 0, 8, 4),
-        ToolTip = tip,
-    };
 
     private static TextBlock Heading(string text) =>
         new() { Text = text, Foreground = Palette.Text, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
