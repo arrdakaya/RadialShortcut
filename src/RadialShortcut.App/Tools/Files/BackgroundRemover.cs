@@ -73,6 +73,24 @@ internal static class BackgroundRemover
         });
     }
 
+    /// <summary>One picture for the photo editor; null when the model was not there and its download was declined.</summary>
+    public static async Task<BitmapSource?> RemoveOneAsync(BitmapSource image, Int32Rect anchor)
+    {
+        if (!await ToolDeps.EnsureAsync(anchor, ToolDeps.Silueta))
+            return null;
+        var badge = new Badge(anchor) { AtScreenTop = true, Text = T("Arka plan siliniyor…", "Removing background…") };
+        badge.Show();
+        try
+        {
+            using var model = await Task.Run(() => new InferenceSession(ToolDeps.PathOf(ToolDeps.Silueta)));
+            return await RemoveAsync(model, image);
+        }
+        finally
+        {
+            badge.Close();
+        }
+    }
+
     private static async Task<BitmapSource> RemoveAsync(InferenceSession session, BitmapSource image)
     {
         var (pixels, w, h) = Bgra(image);

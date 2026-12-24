@@ -60,8 +60,8 @@ internal static class ImageIO
             "tif" or "tiff" => new TiffBitmapEncoder(),
             _ => new PngBitmapEncoder(),
         };
-        // JPEG has no alpha: flatten onto white instead of the encoder's black.
-        if (encoder is JpegBitmapEncoder && HasAlpha(image))
+        // JPEG has no alpha and few programs read a BMP's: flatten onto white instead of the encoder's black.
+        if (encoder is JpegBitmapEncoder or BmpBitmapEncoder && HasAlpha(image))
             image = OnWhite(image);
         encoder.Frames.Add(BitmapFrame.Create(image));
         using var stream = File.Create(path);

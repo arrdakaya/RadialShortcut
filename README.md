@@ -32,7 +32,9 @@
   without re-encoding, chosen PDF pages ("1-3, 5, 8-") at screen, sharp or print resolution
 - **Compress**, with size estimates before you pick, to a target size ("at most 2 MB"), or with your own
   quality, resolution and bitrate
-- **Resize and edit** images: crop (free or a fixed ratio), rotate, flip, straighten, exact pixel size or percent,
+- **Photo editor**: light and color sliders with a live histogram, filters, a healing brush for spots and scratches,
+  background removal; brushes, shapes, text, mosaic and other pictures as layers; zoom, and undo for every step
+- **Resize**: crop (free or a fixed ratio), rotate, flip, straighten, exact pixel size or percent, one picture or many at once,
   and save as PNG, JPG or WebP at the quality you choose; rotate, flip or crop video
 - **Edit video**: a timeline editor for one or more videos: split, delete, drag pieces to reorder and
   their edges to trim, and play the result straight through; crop the picture to one window, drop the sound, play any piece backwards, or save as GIF
